@@ -93,8 +93,7 @@ def delete_document(doc_id: int, db: Session = Depends(get_db), current_user: Us
 @router.post("/{doc_id}/summarize")
 async def summarize_document(doc_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     from app.services.retrieval import collection
-    from app.services.study_generator import generate_llm_response
-
+    from app.services.generation import ask_llm
     # Retrieve all chunks belonging to this doc
     results = collection.get(where={"doc_id": {"$eq": int(doc_id)}}, include=["documents"])
     docs = results.get("documents", [])
@@ -106,5 +105,5 @@ async def summarize_document(doc_id: int, db: Session = Depends(get_db), current
     full_context = "\n".join(docs[:6])
     prompt = f"Provide a brief, high-level summary of the following document content in 3-4 bullet points:\n\n{full_context}"
     
-    summary = await generate_llm_response(prompt)
+    summary = await ask_llm(prompt,temperature=0.2)
     return {"summary": summary}

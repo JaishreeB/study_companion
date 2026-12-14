@@ -44,7 +44,7 @@ def extract_text_per_page(file_path: str, doc_type: str) -> list[dict]:
             if not full_text.strip():
                 full_text = "[Empty Word Document]"
             
-            chunk_size_words = 300
+            chunk_size_words = 450
             words = full_text.split()
             for i in range(0, max(1, len(words)), chunk_size_words):
                 chunk_words = words[i:i + chunk_size_words]
@@ -82,7 +82,7 @@ def extract_text_per_page(file_path: str, doc_type: str) -> list[dict]:
 
     return pages_data
 
-def chunk_text(pages_data: list[dict], target_chunk_size: int = 500, overlap: int = 50) -> list[dict]:
+def chunk_text(pages_data: list[dict], target_chunk_size: int = 500, overlap: int = 150) -> list[dict]:
     """
     Splits page-wise text into manageable chunks preserving page and chapter metadata.
     """

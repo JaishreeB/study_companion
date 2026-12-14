@@ -1,13 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import API from './api';
-import { 
-  BookOpen, Upload, MessageSquare, Award, LogOut, FileText, 
-  CheckCircle, HelpCircle, RefreshCw, Download, ArrowRight, 
-  RotateCcw, Trash2, FileSearch, X 
+import {
+  BookOpen, Upload, MessageSquare, Award, LogOut, FileText,
+  CheckCircle, HelpCircle, RefreshCw, Download, ArrowRight,
+  RotateCcw, Trash2, FileSearch, X, PlusCircle
 } from 'lucide-react';
 
 export default function App() {
-  const [token, setToken] = useState(localStorage.getItem('token') || '');
+  const [token, setToken] = useState(() => localStorage.getItem('token') || '');
   const [isVerifyingAuth, setIsVerifyingAuth] = useState(true);
 
   const [email, setEmail] = useState('');
@@ -17,6 +17,8 @@ export default function App() {
   const [subjects, setSubjects] = useState([]);
   const [selectedSubject, setSelectedSubject] = useState(null);
   const [newSubjectName, setNewSubjectName] = useState('');
+
+  const [sessionId, setSessionId] = useState('');
 
   const [documents, setDocuments] = useState([]);
   const [uploadFile, setUploadFile] = useState(null);
@@ -31,7 +33,7 @@ export default function App() {
   const [loadingChat, setLoadingChat] = useState(false);
 
   const [activeTab, setActiveTab] = useState('chat'); // 'chat' | 'flashcards' | 'quiz'
-  
+
   // Flashcards state
   const [flashcards, setFlashcards] = useState([]);
   const [currentCardIdx, setCurrentCardIdx] = useState(0);
@@ -45,13 +47,57 @@ export default function App() {
   const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [loadingQuiz, setLoadingQuiz] = useState(false);
 
-  // Validate session token on startup
+  const getOrCreateSessionId = (subjectId) => {
+    const key = `study_session_${subjectId}`;
+    let sid = sessionStorage.getItem(key);
+    if (!sid) {
+      sid = crypto.randomUUID();
+      sessionStorage.setItem(key, sid);
+    }
+    return sid;
+  };
+
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem('token');
+    setToken('');
+    setSubjects([]);
+    setSelectedSubject(null);
+    setSessionId('');
+    setDocuments([]);
+    setMessages([]);
+    setFlashcards([]);
+    setQuizQuestions([]);
+  }, []);
+
+  useEffect(() => {
+    const onUnauthorized = () => handleLogout();
+    window.addEventListener('auth:unauthorized', onUnauthorized);
+    return () => window.removeEventListener('auth:unauthorized', onUnauthorized);
+  }, [handleLogout]);
+
+  const fetchSubjects = useCallback(async () => {
+    const res = await API.get('/subjects/');
+    setSubjects(res.data);
+    if (res.data.length > 0) {
+      setSelectedSubject((prev) => {
+        if (prev && res.data.some((s) => s.id === prev.id)) {
+          return prev;
+        }
+        return res.data[0];
+      });
+    } else {
+      setSelectedSubject(null);
+    }
+  }, []);
+
+  // Validate session token on startup or token change
   useEffect(() => {
     const checkAuth = async () => {
       if (!token) {
         setIsVerifyingAuth(false);
         return;
       }
+      setIsVerifyingAuth(true);
       try {
         await fetchSubjects();
       } catch (err) {
@@ -61,37 +107,102 @@ export default function App() {
       }
     };
     checkAuth();
-  }, [token]);
+  }, [token, fetchSubjects, handleLogout]);
+
+  const fetchChatHistory = async (subId, sid) => {
+    try {
+      const res = await API.get('/chat/history', {
+        params: { subject_id: subId, session_id: sid },
+      });
+      const formatted = res.data.flatMap((item) => [
+        { sender: 'user', text: item.question },
+        { sender: 'ai', text: item.answer, sources: item.sources || [] },
+      ]);
+      setMessages(formatted);
+    } catch (err) {
+      console.error(err);
+      setMessages([]);
+    }
+  };
+
+  const fetchDocuments = async (subId) => {
+    try {
+      const res = await API.get('/documents/', { params: { subject_id: subId } });
+      setDocuments(res.data);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const fetchFlashcards = async (subId) => {
+    try {
+      const res = await API.get(`/study-aids/flashcards/${subId}`);
+      setFlashcards(res.data);
+      setCurrentCardIdx(0);
+      setShowBack(false);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const fetchQuiz = async (subId) => {
+    try {
+      const res = await API.get(`/study-aids/quiz/${subId}`);
+      setQuizQuestions(res.data);
+      setCurrentQuizIdx(0);
+      setSelectedAnswers({});
+      setQuizSubmitted(false);
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   useEffect(() => {
-    if (selectedSubject) {
-      // Clear states on subject switch for strict session isolation
+    if (!selectedSubject) {
+      setSessionId('');
       setMessages([]);
+      setDocuments([]);
       setFlashcards([]);
       setQuizQuestions([]);
       setCurrentQuizIdx(0);
       setSelectedAnswers({});
       setQuizSubmitted(false);
-      
-      fetchDocuments(selectedSubject.id);
-      fetchFlashcards(selectedSubject.id);
-      fetchQuiz(selectedSubject.id);
-    } else {
-      setDocuments([]);
-      setFlashcards([]);
-      setQuizQuestions([]);
+      return;
     }
+
+    const sid = getOrCreateSessionId(selectedSubject.id);
+    setSessionId(sid);
+    setCurrentQuizIdx(0);
+    setSelectedAnswers({});
+    setQuizSubmitted(false);
+
+    fetchChatHistory(selectedSubject.id, sid);
+    fetchDocuments(selectedSubject.id);
+    fetchFlashcards(selectedSubject.id);
+    fetchQuiz(selectedSubject.id);
   }, [selectedSubject]);
 
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    setToken('');
-    setSubjects([]);
-    setSelectedSubject(null);
-    setDocuments([]);
+  const startNewSession = async () => {
+    if (!selectedSubject) return;
+    const oldSid = sessionId || sessionStorage.getItem(`study_session_${selectedSubject.id}`);
+    const newSid = crypto.randomUUID();
+    sessionStorage.setItem(`study_session_${selectedSubject.id}`, newSid);
+    setSessionId(newSid);
     setMessages([]);
-    setFlashcards([]);
-    setQuizQuestions([]);
+
+    if (oldSid) {
+      try {
+        await API.post(`/chat/sessions/${oldSid}/end`, null, { params: { clear_history: false } });
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    try {
+      await API.post('/chat/sessions/start', { subject_id: selectedSubject.id });
+    } catch (err) {
+      console.error(err);
+    }
   };
 
   const handleAuth = async (e) => {
@@ -108,25 +219,16 @@ export default function App() {
         formData.append('username', email);
         formData.append('password', password);
         const res = await API.post('/auth/login', formData, {
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         });
-        
-        handleLogout();
+
         localStorage.setItem('token', res.data.access_token);
         setToken(res.data.access_token);
+        setEmail('');
+        setPassword('');
       }
     } catch (err) {
       alert('Authentication failed. Check your email or password.');
-    }
-  };
-
-  const fetchSubjects = async () => {
-    const res = await API.get('/subjects/');
-    setSubjects(res.data);
-    if (res.data.length > 0) {
-      setSelectedSubject(res.data[0]);
-    } else {
-      setSelectedSubject(null);
     }
   };
 
@@ -135,7 +237,8 @@ export default function App() {
     if (!newSubjectName.trim()) return;
     try {
       const res = await API.post('/subjects/', { name: newSubjectName });
-      setSubjects([...subjects, res.data]);
+      const nextSubjects = [...subjects, res.data];
+      setSubjects(nextSubjects);
       setSelectedSubject(res.data);
       setNewSubjectName('');
     } catch (err) {
@@ -144,23 +247,15 @@ export default function App() {
   };
 
   const deleteSubject = async (subjectId) => {
-    if (!window.confirm("Are you sure you want to delete this subject? All associated documents and study aids will be removed.")) return;
+    if (!window.confirm('Are you sure you want to delete this subject? All associated documents and study aids will be removed.')) return;
     try {
       await API.delete(`/subjects/${subjectId}`);
-      const updated = subjects.filter(s => s.id !== subjectId);
+      sessionStorage.removeItem(`study_session_${subjectId}`);
+      const updated = subjects.filter((s) => s.id !== subjectId);
       setSubjects(updated);
       setSelectedSubject(updated.length > 0 ? updated[0] : null);
     } catch (err) {
-      alert("Failed to delete subject.");
-    }
-  };
-
-  const fetchDocuments = async (subId) => {
-    try {
-      const res = await API.get(`/documents/?subject_id=${subId}`);
-      setDocuments(res.data);
-    } catch (err) {
-      console.error(err);
+      alert('Failed to delete subject.');
     }
   };
 
@@ -175,7 +270,7 @@ export default function App() {
     setLoadingUpload(true);
     try {
       await API.post('/documents/upload', formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
+        headers: { 'Content-Type': 'multipart/form-data' },
       });
       alert('Document uploaded and indexed successfully!');
       fetchDocuments(selectedSubject.id);
@@ -188,12 +283,12 @@ export default function App() {
   };
 
   const deleteDocument = async (docId) => {
-    if (!window.confirm("Are you sure you want to delete this document?")) return;
+    if (!window.confirm('Are you sure you want to delete this document?')) return;
     try {
       await API.delete(`/documents/${docId}`);
-      setDocuments(prev => prev.filter(d => d.id !== docId));
+      setDocuments((prev) => prev.filter((d) => d.id !== docId));
     } catch (err) {
-      alert("Failed to delete document.");
+      alert('Failed to delete document.');
     }
   };
 
@@ -209,41 +304,48 @@ export default function App() {
 
   const sendQuestion = async (e) => {
     e.preventDefault();
-    if (!question.trim() || !selectedSubject) return;
+    if (!question.trim() || !selectedSubject || loadingChat) return;
+    const activeSessionId = sessionId || getOrCreateSessionId(selectedSubject.id);
+    if (!sessionId) {
+      setSessionId(activeSessionId);
+    }
+
     const userQ = question;
     setQuestion('');
-    setMessages(prev => [...prev, { sender: 'user', text: userQ }]);
+    setMessages((prev) => [...prev, { sender: 'user', text: userQ }]);
     setLoadingChat(true);
 
     try {
-      const res = await API.post('/chat/', { subject_id: selectedSubject.id, question: userQ });
-      setMessages(prev => [...prev, { sender: 'ai', text: res.data.answer, sources: res.data.sources }]);
+      const res = await API.post('/chat/', {
+        subject_id: selectedSubject.id,
+        session_id: activeSessionId,
+        question: userQ,
+      });
+      if (res.data.session_id) {
+        sessionStorage.setItem(`study_session_${selectedSubject.id}`, res.data.session_id);
+        setSessionId(res.data.session_id);
+      }
+      setMessages((prev) => [
+        ...prev,
+        { sender: 'ai', text: res.data.answer, sources: res.data.sources },
+      ]);
     } catch (err) {
-      setMessages(prev => [...prev, { sender: 'ai', text: 'Error connecting to RAG service.' }]);
+      setMessages((prev) => [...prev, { sender: 'ai', text: 'Error connecting to RAG service.' }]);
     } finally {
       setLoadingChat(false);
     }
   };
 
-  const fetchFlashcards = async (subId) => {
-    try {
-      const res = await API.get(`/study-aids/flashcards/${subId}`);
-      setFlashcards(res.data);
-      setCurrentCardIdx(0);
-      setShowBack(false);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  // Generate single flashcard on demand (+1)
   const generateSingleFlashcard = async () => {
     if (!selectedSubject) return;
     setLoadingFlashcards(true);
     try {
       const res = await API.post(`/study-aids/flashcards/${selectedSubject.id}`);
-      setFlashcards(prev => [...prev, res.data]);
-      setCurrentCardIdx(flashcards.length); // jump directly to the newly added card
+      setFlashcards((prev) => {
+        const next = [...prev, res.data];
+        setCurrentCardIdx(next.length - 1);
+        return next;
+      });
       setShowBack(false);
     } catch (err) {
       alert('Failed to generate flashcard.');
@@ -255,38 +357,31 @@ export default function App() {
   const deleteFlashcard = async (cardId) => {
     try {
       await API.delete(`/study-aids/flashcards/${cardId}`);
-      const updated = flashcards.filter(c => c.id !== cardId);
-      setFlashcards(updated);
-      setCurrentCardIdx(prev => Math.max(0, prev - 1));
+      setFlashcards((prev) => {
+        const updated = prev.filter((c) => c.id !== cardId);
+        setCurrentCardIdx((idx) => (updated.length === 0 ? 0 : Math.min(idx, updated.length - 1)));
+        return updated;
+      });
       setShowBack(false);
     } catch (err) {
-      alert("Failed to delete flashcard.");
+      alert('Failed to delete flashcard.');
     }
   };
 
-  const fetchQuiz = async (subId) => {
-    try {
-      const res = await API.get(`/study-aids/quiz/${subId}`);
-      setQuizQuestions(res.data);
-      setCurrentQuizIdx(0);
-      setSelectedAnswers({});
-      setQuizSubmitted(false);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-
-  const generateQuiz = async () => {
+  const generateQuizQuestion = async () => {
     if (!selectedSubject) return;
     setLoadingQuiz(true);
     try {
-      const res = await API.post(`/study-aids/quiz/${selectedSubject.id}?count=5`);
-      setQuizQuestions(res.data);
-      setCurrentQuizIdx(0);
-      setSelectedAnswers({});
+      const res = await API.post(`/study-aids/quiz/${selectedSubject.id}`);
+      const newQuestions = Array.isArray(res.data) ? res.data : [res.data];
+      setQuizQuestions((prev) => {
+        const merged = [...prev, ...newQuestions];
+        setCurrentQuizIdx(merged.length - newQuestions.length);
+        return merged;
+      });
       setQuizSubmitted(false);
     } catch (err) {
-      alert('Failed to generate quiz.');
+      alert('Failed to generate quiz question.');
     } finally {
       setLoadingQuiz(false);
     }
@@ -301,7 +396,7 @@ export default function App() {
   const exportStudyGuide = () => {
     if (!selectedSubject) return;
     let content = `# Study Guide: ${selectedSubject.name}\n\n`;
-    
+
     content += `## Flashcards (${flashcards.length})\n`;
     flashcards.forEach((card, idx) => {
       content += `\n### Card ${idx + 1}\n- **Q:** ${card.front}\n- **A:** ${card.back}\n`;
@@ -333,7 +428,6 @@ export default function App() {
     );
   }
 
-  // Unauthenticated Login / Register View
   if (!token) {
     return (
       <div className="min-h-screen bg-slate-950 flex items-center justify-center p-4">
@@ -346,24 +440,24 @@ export default function App() {
           <form onSubmit={handleAuth} className="space-y-4">
             <div>
               <label className="text-slate-300 text-sm">Email</label>
-              <input 
-                type="email" 
-                value={email} 
-                onChange={e => setEmail(e.target.value)} 
-                required 
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
                 placeholder="student@example.com"
-                className="w-full mt-1 p-2 bg-slate-950 border border-slate-800 rounded text-white focus:outline-none focus:border-blue-500" 
+                className="w-full mt-1 p-2 bg-slate-950 border border-slate-800 rounded text-white focus:outline-none focus:border-blue-500"
               />
             </div>
             <div>
               <label className="text-slate-300 text-sm">Password</label>
-              <input 
-                type="password" 
-                value={password} 
-                onChange={e => setPassword(e.target.value)} 
-                required 
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
                 placeholder="••••••••"
-                className="w-full mt-1 p-2 bg-slate-950 border border-slate-800 rounded text-white focus:outline-none focus:border-blue-500" 
+                className="w-full mt-1 p-2 bg-slate-950 border border-slate-800 rounded text-white focus:outline-none focus:border-blue-500"
               />
             </div>
             <button type="submit" className="w-full bg-blue-600 hover:bg-blue-500 text-white p-2 rounded font-semibold transition-all">
@@ -379,25 +473,23 @@ export default function App() {
     );
   }
 
-  // Authenticated Workspace Dashboard
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex relative">
-      {/* Document Summary Modal */}
       {summaryModal.open && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
           <div className="bg-slate-900 border border-slate-800 rounded-xl w-full max-w-lg p-6 space-y-4 shadow-2xl relative">
-            <button 
+            <button
               onClick={() => setSummaryModal({ open: false, title: '', text: '', loading: false })}
               className="absolute top-4 right-4 text-slate-400 hover:text-white"
             >
-              <X size={18}/>
+              <X size={18} />
             </button>
             <h3 className="font-bold text-lg text-blue-400 flex items-center gap-2">
-              <FileSearch size={20}/> Summary: {summaryModal.title}
+              <FileSearch size={20} /> Summary: {summaryModal.title}
             </h3>
             {summaryModal.loading ? (
               <div className="py-8 text-center text-slate-400 italic flex items-center justify-center gap-2">
-                <RefreshCw className="animate-spin" size={18}/> Summarizing document content...
+                <RefreshCw className="animate-spin" size={18} /> Summarizing document content...
               </div>
             ) : (
               <div className="text-sm text-slate-300 leading-relaxed max-h-80 overflow-y-auto whitespace-pre-wrap bg-slate-950 p-4 rounded border border-slate-800">
@@ -412,28 +504,37 @@ export default function App() {
       <div className="w-64 bg-slate-900 border-r border-slate-800 p-4 flex flex-col justify-between">
         <div>
           <div className="flex items-center justify-between mb-6">
-            <h1 className="font-bold text-lg text-blue-400 flex items-center gap-2"><BookOpen size={20}/> RAG Companion</h1>
+            <h1 className="font-bold text-lg text-blue-400 flex items-center gap-2"><BookOpen size={20} /> RAG Companion</h1>
             <button onClick={handleLogout} title="Logout" className="text-slate-400 hover:text-rose-400 transition-colors">
-              <LogOut size={18}/>
+              <LogOut size={18} />
             </button>
           </div>
-          
+
           <div className="mb-6">
             <h3 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Subjects</h3>
             <div className="space-y-1 mb-3">
-              {subjects.map(sub => (
+              {subjects.map((sub) => (
                 <div key={sub.id} className="flex items-center justify-between group">
-                  <button onClick={() => setSelectedSubject(sub)} className={`flex-1 text-left px-3 py-2 rounded text-sm truncate ${selectedSubject?.id === sub.id ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}>
+                  <button
+                    onClick={() => setSelectedSubject(sub)}
+                    className={`flex-1 text-left px-3 py-2 rounded text-sm truncate ${selectedSubject?.id === sub.id ? 'bg-blue-600 text-white' : 'text-slate-300 hover:bg-slate-800'}`}
+                  >
                     {sub.name}
                   </button>
                   <button onClick={() => deleteSubject(sub.id)} className="text-slate-500 hover:text-rose-400 px-2 opacity-0 group-hover:opacity-100 transition-opacity" title="Delete Subject">
-                    <Trash2 size={14}/>
+                    <Trash2 size={14} />
                   </button>
                 </div>
               ))}
             </div>
             <form onSubmit={createSubject} className="flex gap-2">
-              <input type="text" placeholder="New subject..." value={newSubjectName} onChange={e => setNewSubjectName(e.target.value)} className="w-full bg-slate-800 border border-slate-700 p-1.5 rounded text-sm text-white focus:outline-none" />
+              <input
+                type="text"
+                placeholder="New subject..."
+                value={newSubjectName}
+                onChange={(e) => setNewSubjectName(e.target.value)}
+                className="w-full bg-slate-800 border border-slate-700 p-1.5 rounded text-sm text-white focus:outline-none"
+              />
               <button type="submit" className="bg-blue-600 hover:bg-blue-500 px-3 rounded text-sm">+</button>
             </form>
           </div>
@@ -447,47 +548,51 @@ export default function App() {
             {/* Left Column: Documents & Uploads */}
             <div className="w-1/3 border-r border-slate-800 p-4 overflow-y-auto space-y-6">
               <div>
-                <h3 className="font-semibold text-md mb-3 flex items-center gap-2"><Upload size={18}/> Upload Materials</h3>
+                <h3 className="font-semibold text-md mb-3 flex items-center gap-2"><Upload size={18} /> Upload Materials</h3>
                 <form onSubmit={handleUpload} className="space-y-3 bg-slate-900 p-3 rounded-lg border border-slate-800">
-                  <select value={docType} onChange={e => setDocType(e.target.value)} className="w-full bg-slate-800 border border-slate-700 p-2 rounded text-sm">
+                  <select value={docType} onChange={(e) => setDocType(e.target.value)} className="w-full bg-slate-800 border border-slate-700 p-2 rounded text-sm">
                     <option value="notes">Notes</option>
                     <option value="textbook">Textbook</option>
                     <option value="past_paper">Past Paper</option>
                   </select>
-                  <input type="file" onChange={e => setUploadFile(e.target.files[0])} className="w-full text-xs text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-sm file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-500" />
+                  <input
+                    type="file"
+                    onChange={(e) => setUploadFile(e.target.files[0])}
+                    className="w-full text-xs text-slate-400 file:mr-4 file:py-2 file:px-4 file:rounded file:border-0 file:text-sm file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-500"
+                  />
                   <button type="submit" disabled={loadingUpload} className="w-full bg-emerald-600 hover:bg-emerald-500 text-white py-1.5 rounded text-sm font-semibold flex items-center justify-center gap-2">
-                    {loadingUpload ? <RefreshCw className="animate-spin" size={16}/> : <CheckCircle size={16}/>}
+                    {loadingUpload ? <RefreshCw className="animate-spin" size={16} /> : <CheckCircle size={16} />}
                     {loadingUpload ? 'Indexing Document...' : 'Upload & Index'}
                   </button>
                 </form>
               </div>
 
               <div>
-                <h3 className="font-semibold text-md mb-2 flex items-center gap-2"><FileText size={18}/> Indexed Documents</h3>
+                <h3 className="font-semibold text-md mb-2 flex items-center gap-2"><FileText size={18} /> Indexed Documents</h3>
                 <div className="space-y-2">
                   {documents.length > 0 ? (
-                    documents.map(doc => (
+                    documents.map((doc) => (
                       <div key={doc.id} className="bg-slate-900 p-3 rounded-lg border border-slate-800 flex flex-col gap-2 text-sm shadow-sm">
                         <div className="flex justify-between items-center">
                           <span className="truncate font-medium text-slate-200">{doc.filename}</span>
-                          <button 
-                            onClick={() => deleteDocument(doc.id)} 
+                          <button
+                            onClick={() => deleteDocument(doc.id)}
                             className="text-slate-500 hover:text-rose-400 text-xs px-1"
                             title="Delete Document"
                           >
-                            <Trash2 size={14}/>
+                            <Trash2 size={14} />
                           </button>
                         </div>
-                        
+
                         <div className="flex justify-between items-center text-xs pt-1 border-t border-slate-800/60">
                           <span className="text-emerald-400 flex items-center gap-1">
-                            <CheckCircle size={12}/> {doc.status}
+                            <CheckCircle size={12} /> {doc.status}
                           </span>
-                          <button 
-                            onClick={() => summarizeDocument(doc.id, doc.filename)} 
+                          <button
+                            onClick={() => summarizeDocument(doc.id, doc.filename)}
                             className="bg-blue-900/60 hover:bg-blue-800 text-blue-300 px-2 py-0.5 rounded border border-blue-700/50 flex items-center gap-1 font-medium"
                           >
-                            <FileSearch size={12}/> Summarize
+                            <FileSearch size={12} /> Summarize
                           </button>
                         </div>
                       </div>
@@ -501,11 +606,19 @@ export default function App() {
 
             {/* Right Column: Interactive Tabs */}
             <div className="flex-1 flex flex-col bg-slate-950">
-              <div className="p-4 border-b border-slate-800 bg-slate-900 flex justify-between items-center">
-                <h2 className="font-bold text-lg">{selectedSubject.name}</h2>
-                <div className="flex items-center gap-3">
+              <div className="p-4 border-b border-slate-800 bg-slate-900 flex justify-between items-center gap-2 flex-wrap">
+                <div>
+                  <h2 className="font-bold text-lg">{selectedSubject.name}</h2>
+                  {sessionId && (
+                    <p className="text-[11px] text-slate-400">Session: {sessionId.slice(0, 8)}</p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button onClick={startNewSession} className="bg-slate-800 hover:bg-slate-700 text-blue-300 px-3 py-1 rounded text-xs flex items-center gap-1 border border-slate-700">
+                    <PlusCircle size={14} /> New Session
+                  </button>
                   <button onClick={exportStudyGuide} className="bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1 rounded text-xs flex items-center gap-1 border border-slate-700">
-                    <Download size={14}/> Export Study Guide (.md)
+                    <Download size={14} /> Export Study Guide (.md)
                   </button>
                   <div className="flex gap-2 bg-slate-950 p-1 rounded border border-slate-800">
                     <button onClick={() => setActiveTab('chat')} className={`px-3 py-1 rounded text-xs font-semibold ${activeTab === 'chat' ? 'bg-blue-600 text-white' : 'text-slate-400'}`}>RAG Chat</button>
@@ -526,7 +639,7 @@ export default function App() {
                         {m.sources && m.sources.length > 0 && (
                           <div className="flex gap-2 mt-1 text-xs text-slate-400">
                             <span>Sources:</span>
-                            {m.sources.map(s => (
+                            {m.sources.map((s) => (
                               <span key={s.source_id} className="bg-slate-800 px-1.5 py-0.5 rounded">Page {s.page}</span>
                             ))}
                           </div>
@@ -536,8 +649,16 @@ export default function App() {
                     {loadingChat && <div className="text-slate-400 text-sm italic">Thinking...</div>}
                   </div>
                   <form onSubmit={sendQuestion} className="p-4 border-t border-slate-800 bg-slate-900 flex gap-2">
-                    <input type="text" placeholder="Ask a question about your study materials..." value={question} onChange={e => setQuestion(e.target.value)} className="flex-1 bg-slate-800 border border-slate-700 p-2 rounded text-sm text-white focus:outline-none" />
-                    <button type="submit" className="bg-blue-600 hover:bg-blue-500 px-4 py-2 rounded text-sm font-semibold flex items-center gap-2"><MessageSquare size={16}/> Ask</button>
+                    <input
+                      type="text"
+                      placeholder="Ask a question about your study materials..."
+                      value={question}
+                      onChange={(e) => setQuestion(e.target.value)}
+                      className="flex-1 bg-slate-800 border border-slate-700 p-2 rounded text-sm text-white focus:outline-none"
+                    />
+                    <button type="submit" disabled={loadingChat} className="bg-blue-600 hover:bg-blue-500 disabled:opacity-50 px-4 py-2 rounded text-sm font-semibold flex items-center gap-2">
+                      <MessageSquare size={16} /> Ask
+                    </button>
                   </form>
                 </div>
               )}
@@ -545,9 +666,9 @@ export default function App() {
               {activeTab === 'flashcards' && (
                 <div className="flex-1 p-6 flex flex-col items-center justify-center">
                   <div className="flex justify-between w-full max-w-xl mb-4">
-                    <h3 className="font-semibold text-md flex items-center gap-2"><Award size={18}/> Flashcards Deck</h3>
+                    <h3 className="font-semibold text-md flex items-center gap-2"><Award size={18} /> Flashcards Deck</h3>
                     <button onClick={generateSingleFlashcard} disabled={loadingFlashcards} className="text-xs bg-blue-600 hover:bg-blue-500 px-3 py-1 rounded flex items-center gap-1 font-semibold">
-                      {loadingFlashcards ? <RefreshCw className="animate-spin" size={12}/> : <RefreshCw size={12}/>}
+                      <RefreshCw className={loadingFlashcards ? 'animate-spin' : ''} size={12} />
                       {loadingFlashcards ? 'Generating Card...' : 'Generate Next (+1)'}
                     </button>
                   </div>
@@ -555,12 +676,12 @@ export default function App() {
                     <div className="text-center text-slate-400 py-20 italic">AI is generating a single flashcard... Please wait.</div>
                   ) : flashcards.length > 0 ? (
                     <div className="w-full max-w-xl bg-slate-900 border border-slate-800 rounded-xl p-8 min-h-[220px] flex flex-col justify-between shadow-lg relative">
-                      <button 
-                        onClick={() => deleteFlashcard(flashcards[currentCardIdx].id)} 
+                      <button
+                        onClick={() => deleteFlashcard(flashcards[currentCardIdx].id)}
                         className="absolute top-4 right-4 text-slate-500 hover:text-rose-400"
                         title="Delete Card"
                       >
-                        <Trash2 size={16}/>
+                        <Trash2 size={16} />
                       </button>
 
                       <div className="text-xs text-slate-400">Card {currentCardIdx + 1} of {flashcards.length}</div>
@@ -569,9 +690,9 @@ export default function App() {
                         <p className="text-lg font-medium">{showBack ? flashcards[currentCardIdx].back : flashcards[currentCardIdx].front}</p>
                       </div>
                       <div className="flex justify-between items-center">
-                        <button onClick={() => { setShowBack(false); setCurrentCardIdx(prev => (prev > 0 ? prev - 1 : flashcards.length - 1)); }} className="px-3 py-1 bg-slate-800 rounded text-sm">Previous</button>
+                        <button onClick={() => { setShowBack(false); setCurrentCardIdx((prev) => (prev > 0 ? prev - 1 : flashcards.length - 1)); }} className="px-3 py-1 bg-slate-800 rounded text-sm">Previous</button>
                         <button onClick={() => setShowBack(!showBack)} className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-sm font-semibold">Flip Card</button>
-                        <button onClick={() => { setShowBack(false); setCurrentCardIdx(prev => (prev < flashcards.length - 1 ? prev + 1 : 0)); }} className="px-3 py-1 bg-slate-800 rounded text-sm">Next</button>
+                        <button onClick={() => { setShowBack(false); setCurrentCardIdx((prev) => (prev < flashcards.length - 1 ? prev + 1 : 0)); }} className="px-3 py-1 bg-slate-800 rounded text-sm">Next</button>
                       </div>
                     </div>
                   ) : (
@@ -583,22 +704,22 @@ export default function App() {
               {activeTab === 'quiz' && (
                 <div className="flex-1 p-6 overflow-y-auto flex flex-col items-center justify-center">
                   <div className="flex justify-between items-center mb-4 w-full max-w-xl">
-                    <h3 className="font-semibold text-md flex items-center gap-2"><HelpCircle size={18}/> Practice Quiz (One by One)</h3>
+                    <h3 className="font-semibold text-md flex items-center gap-2"><HelpCircle size={18} /> Practice Quiz (One by One)</h3>
                     <div className="flex gap-2">
                       {quizQuestions.length > 0 && (
                         <button onClick={restartQuiz} className="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1 rounded flex items-center gap-1 border border-slate-700">
-                          <RotateCcw size={12}/> Restart
+                          <RotateCcw size={12} /> Restart
                         </button>
                       )}
-                      <button onClick={generateQuiz} disabled={loadingQuiz} className="text-xs bg-blue-600 hover:bg-blue-500 px-3 py-1 rounded flex items-center gap-1 font-semibold">
-                        {loadingQuiz ? <RefreshCw className="animate-spin" size={12}/> : <RefreshCw size={12}/>}
-                        {loadingQuiz ? 'Generating Quiz...' : 'Generate New (5)'}
+                      <button onClick={generateQuizQuestion} disabled={loadingQuiz} className="text-xs bg-blue-600 hover:bg-blue-500 px-3 py-1 rounded flex items-center gap-1 font-semibold">
+                        <RefreshCw className={loadingQuiz ? 'animate-spin' : ''} size={12} />
+                        {loadingQuiz ? 'Generating Question...' : 'Add Question (+1)'}
                       </button>
                     </div>
                   </div>
 
                   {loadingQuiz ? (
-                    <div className="text-center text-slate-400 py-20 italic">AI is generating your quiz questions... Please wait.</div>
+                    <div className="text-center text-slate-400 py-20 italic">AI is generating your quiz question... Please wait.</div>
                   ) : quizQuestions.length > 0 ? (
                     <div className="w-full max-w-xl">
                       {!quizSubmitted ? (
@@ -618,8 +739,8 @@ export default function App() {
                                   key={optIdx}
                                   onClick={() => setSelectedAnswers({ ...selectedAnswers, [currentQuizIdx]: opt })}
                                   className={`w-full text-left p-3 rounded-lg border text-sm transition-all ${
-                                    isSelected 
-                                      ? 'bg-blue-600 border-blue-500 text-white font-medium shadow' 
+                                    isSelected
+                                      ? 'bg-blue-600 border-blue-500 text-white font-medium shadow'
                                       : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
                                   }`}
                                 >
@@ -632,7 +753,7 @@ export default function App() {
                           <div className="flex justify-between pt-4 border-t border-slate-800">
                             <button
                               disabled={currentQuizIdx === 0}
-                              onClick={() => setCurrentQuizIdx(prev => Math.max(0, prev - 1))}
+                              onClick={() => setCurrentQuizIdx((prev) => Math.max(0, prev - 1))}
                               className="px-3 py-1.5 bg-slate-800 rounded text-sm disabled:opacity-40"
                             >
                               Previous
@@ -640,10 +761,10 @@ export default function App() {
 
                             {currentQuizIdx < quizQuestions.length - 1 ? (
                               <button
-                                onClick={() => setCurrentQuizIdx(prev => prev + 1)}
+                                onClick={() => setCurrentQuizIdx((prev) => prev + 1)}
                                 className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 rounded text-sm font-semibold flex items-center gap-1"
                               >
-                                Next <ArrowRight size={14}/>
+                                Next <ArrowRight size={14} />
                               </button>
                             ) : (
                               <button
@@ -657,8 +778,8 @@ export default function App() {
                         </div>
                       ) : (
                         <div className="bg-slate-900 border border-slate-800 p-8 rounded-xl text-center space-y-6 shadow-lg">
-                          <h3 className="text-xl font-bold text-emerald-400">Quiz Completed! 🎉</h3>
-                          
+                          <h3 className="text-xl font-bold text-emerald-400">Quiz Completed!</h3>
+
                           {(() => {
                             let score = 0;
                             quizQuestions.forEach((q, idx) => {
@@ -675,14 +796,14 @@ export default function App() {
 
                           <div className="flex justify-center gap-3 pt-4">
                             <button onClick={restartQuiz} className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded text-sm font-semibold flex items-center gap-2">
-                              <RotateCcw size={16}/> Restart Quiz
+                              <RotateCcw size={16} /> Restart Quiz
                             </button>
                           </div>
                         </div>
                       )}
                     </div>
                   ) : (
-                    <div className="text-center text-slate-500 mt-10">No quiz questions generated yet. Click "Generate New (5)" above.</div>
+                    <div className="text-center text-slate-500 mt-10">No quiz questions generated yet. Click "Add Question (+1)" above.</div>
                   )}
                 </div>
               )}

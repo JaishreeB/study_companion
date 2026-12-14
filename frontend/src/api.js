@@ -4,7 +4,6 @@ const API = axios.create({
   baseURL: 'http://localhost:8000/api/v1',
 });
 
-// Attach JWT token to requests
 API.interceptors.request.use((config) => {
   const token = localStorage.getItem('token');
   if (token) {
@@ -13,16 +12,12 @@ API.interceptors.request.use((config) => {
   return config;
 });
 
-// Global response interceptor to handle unauthenticated sessions
 API.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response && error.response.status === 401) {
-      // Clear token and reload if unauthorized
       localStorage.removeItem('token');
-      if (window.location.pathname !== '/') {
-        window.location.reload();
-      }
+      window.dispatchEvent(new Event('auth:unauthorized'));
     }
     return Promise.reject(error);
   }

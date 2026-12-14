@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 11520
     DATABASE_URL: str = "sqlite:///./study_companion.db"
     OLLAMA_BASE_URL: str = "http://localhost:11434"
-    LLM_MODEL: str = "llama3"
+    LLM_MODEL: str = "gemma:2b"
     EMBEDDING_MODEL: str = "nomic-embed-text"
 
     class Config:
